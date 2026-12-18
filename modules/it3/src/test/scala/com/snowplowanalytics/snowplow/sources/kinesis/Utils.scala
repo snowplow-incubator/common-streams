@@ -89,7 +89,7 @@ object Utils {
     out
   }
 
-  def getKinesisSourceConfig(endpoint: URI)(streamName: String): KinesisHttpSourceConfig =
+  def getKinesisSourceConfig(streamName: String): KinesisHttpSourceConfig =
     KinesisHttpSourceConfig(
       kinesis = KinesisSourceConfig(
         UUID.randomUUID().toString,
@@ -97,9 +97,6 @@ object Utils {
         UUID.randomUUID.toString,
         KinesisSourceConfig.InitialPosition.TrimHorizon,
         KinesisSourceConfig.Retrieval.Polling(1, 1500.millis),
-        Some(endpoint),
-        Some(endpoint),
-        Some(endpoint),
         10.seconds,
         30.seconds,
         20.seconds,
@@ -112,12 +109,11 @@ object Utils {
       http = None
     )
 
-  def getKinesisSinkConfig(endpoint: URI)(streamName: String): KinesisSinkConfig = KinesisSinkConfigM[Id](
+  def getKinesisSinkConfig(streamName: String): KinesisSinkConfig = KinesisSinkConfigM[Id](
     streamName,
     BackoffPolicy(1.second, 1.second),
     1000,
     1000000,
-    Some(endpoint),
     10
   )
 

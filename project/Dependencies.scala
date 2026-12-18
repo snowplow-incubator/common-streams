@@ -34,7 +34,7 @@ object Dependencies {
     val analyticsSdk = "3.2.3"
 
     // Stream clients, and the cloud SDKs and auth they need
-    val fs2Kafka       = "3.9.1"
+    val kafkaClients   = "4.4.0"
     val pubsub         = "1.155.0"
     val awsSdk2        = "2.54.18"
     val kinesisClient  = "2.7.3"
@@ -42,7 +42,6 @@ object Dependencies {
     val mskAuth        = "2.3.8"
     val azureSdk       = "1.18.6"
     val jwt            = "10.5"
-    val nsq            = "1.6.0"
 
     // Compression
     val zstd = "1.5.7-16"
@@ -54,15 +53,14 @@ object Dependencies {
 
     // Versions held above what something upstream asks for, to address security vulnerabilities.
     // See the *SecurityOverrides Seqs below for where each one applies.
-    val jawn         = "1.7.0"
-    val kafkaClients = "3.9.2"
-    val lz4          = "1.11.4"
-    val jackson      = "2.22.3"
+    val jawn    = "1.7.0"
+    val lz4     = "1.11.4"
+    val jackson = "2.22.3"
 
     // Test only
     val specs2           = "4.20.0"
     val catsEffectSpecs2 = "1.7.0"
-    val localstack       = "1.21.4"
+    val testcontainers   = "1.21.4"
     val eventGen         = "0.11.0"
     val dockerJava       = "3.7.0"
 
@@ -99,12 +97,13 @@ object Dependencies {
   val analyticsSdk = "com.snowplowanalytics" %% "snowplow-scala-analytics-sdk" % V.analyticsSdk
 
   // Stream clients, and the cloud SDKs and auth they need
-  val fs2Kafka       = "com.github.fd4s"       %% "fs2-kafka"           % V.fs2Kafka
+  val kafkaClients   = "org.apache.kafka"       % "kafka-clients"       % V.kafkaClients
   val pubsub         = "com.google.cloud"       % "google-cloud-pubsub" % V.pubsub
   val arnsSdk2       = "software.amazon.awssdk" % "arns"                % V.awsSdk2
   val kinesisSdk2    = "software.amazon.awssdk" % "kinesis"             % V.awsSdk2
   val dynamoDbSdk2   = "software.amazon.awssdk" % "dynamodb"            % V.awsSdk2
   val cloudwatchSdk2 = "software.amazon.awssdk" % "cloudwatch"          % V.awsSdk2
+  val sqsSdk2        = "software.amazon.awssdk" % "sqs"                 % V.awsSdk2
   val kinesisClient = ("software.amazon.kinesis" % "amazon-kinesis-client" % V.kinesisClient)
     .exclude("com.amazonaws", "amazon-kinesis-producer")
     .exclude("software.amazon.glue", "schema-registry-build-tools")
@@ -118,7 +117,6 @@ object Dependencies {
   val mskAuth       = "software.amazon.msk" % "aws-msk-iam-auth" % V.mskAuth % Runtime
   val azureIdentity = "com.azure"           % "azure-identity"   % V.azureSdk
   val jwt           = "com.nimbusds"        % "nimbus-jose-jwt"  % V.jwt
-  val nsq           = "com.sproutsocial"    % "nsq-j"            % V.nsq
 
   // Compression
   val zstd = "com.github.luben" % "zstd-jni" % V.zstd
@@ -132,7 +130,6 @@ object Dependencies {
 
   // Artifacts named only to force a version up; grouped into the *SecurityOverrides Seqs below
   val jawnParser      = "org.typelevel"             %% "jawn-parser"      % V.jawn
-  val kafkaClients    = "org.apache.kafka"           % "kafka-clients"    % V.kafkaClients
   val lz4             = "at.yawk.lz4"                % "lz4-java"         % V.lz4
   val jacksonDatabind = "com.fasterxml.jackson.core" % "jackson-databind" % V.jackson
 
@@ -143,7 +140,8 @@ object Dependencies {
   val catsEffectSpecs2  = "org.typelevel"         %% "cats-effect-testing-specs2"    % V.catsEffectSpecs2 % Test
   val eventGen          = "com.snowplowanalytics" %% "snowplow-event-generator-core" % V.eventGen         % Test
   val dockerJava        = "com.github.docker-java" % "docker-java"                   % V.dockerJava       % Test
-  val localstack        = "org.testcontainers"     % "localstack"                    % V.localstack       % Test
+  val localstack        = "org.testcontainers"     % "localstack"                    % V.testcontainers   % Test
+  val kafkaContainer    = "org.testcontainers"     % "kafka"                         % V.testcontainers   % Test
 
   // Compiler plugins
   val betterMonadicFor = "com.olegpy"    %% "better-monadic-for" % V.betterMonadicFor
@@ -163,9 +161,9 @@ object Dependencies {
   // amazon-kinesis-client 3.x brings an older jackson-databind.
   val kinesis3SecurityOverrides = Seq(jacksonDatabind)
 
-  // fs2-kafka trails kafka-clients' fixes, and kafka-clients in turn brings an older lz4-java.
+  // kafka-clients brings an older lz4-java.
   // jackson-databind comes in via azure-identity and aws-msk-iam-auth.
-  val kafkaSecurityOverrides = Seq(kafkaClients, lz4, jacksonDatabind)
+  val kafkaSecurityOverrides = Seq(lz4, jacksonDatabind)
 
   // iglu-scala-client brings an older jackson-databind.
   val runtimeCommonSecurityOverrides = Seq(jacksonDatabind)
@@ -202,11 +200,13 @@ object Dependencies {
     kinesisSdk2,
     dynamoDbSdk2,
     cloudwatchSdk2,
+    sqsSdk2,
     circeConfig,
     circeGeneric,
     circeGenericExtra,
     circeLiteral % Test,
-    specs2
+    specs2,
+    catsEffectSpecs2
   )
 
   val kinesis3Dependencies = Seq(
@@ -215,11 +215,13 @@ object Dependencies {
     kinesisSdk2,
     dynamoDbSdk2,
     cloudwatchSdk2,
+    sqsSdk2,
     circeConfig,
     circeGeneric,
     circeGenericExtra,
     circeLiteral % Test,
-    specs2
+    specs2,
+    catsEffectSpecs2
   ) ++ kinesis3SecurityOverrides
 
   val kinesisItDependencies = Seq(
@@ -232,8 +234,14 @@ object Dependencies {
     dockerJava
   )
 
+  val kafkaItDependencies = Seq(
+    catsEffectSpecs2,
+    kafkaContainer,
+    slf4jSimple % Test
+  )
+
   val kafkaDependencies = Seq(
-    fs2Kafka,
+    kafkaClients,
     mskAuth,
     circeConfig,
     circeGeneric,
@@ -247,13 +255,6 @@ object Dependencies {
     circeConfig,
     circeGeneric,
     collectionCompat,
-    specs2
-  )
-
-  val nsqDependencies = Seq(
-    nsq,
-    circeConfig,
-    circeGeneric,
     specs2
   )
 

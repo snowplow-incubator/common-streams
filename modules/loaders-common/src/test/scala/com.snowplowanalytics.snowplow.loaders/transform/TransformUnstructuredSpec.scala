@@ -36,6 +36,7 @@ class TransformUnstructuredSpec extends Specification {
     Transform a valid event with each different type of atomic field $e2
     Create a failed event if a currency field cannot be cast to a decimal due to rounding $e3_1
     Create a failed event if a currency field cannot be cast to a decimal due to high precision $e3_2
+    Create a failed event if a currency field is NaN or infinite $e3_3
     Create additional columns for unstruct events $e4
     Create additional columns for contexts, using different columns for different schemas $e5
     Create additional columns for contexts, using same column when schemas have same major version $e6
@@ -129,6 +130,30 @@ class TransformUnstructuredSpec extends Specification {
 
     result must beLeft
   }
+
+  def e3_3 =
+    List(Double.NaN, Double.PositiveInfinity, Double.NegativeInfinity)
+      .map { d =>
+        val event = Event
+          .minimal(testEventId, testTimestamp, "0.0.0", "0.0.0")
+          .copy(
+            tr_total = Some(d)
+          )
+
+        val result =
+          Transform.transformEventUnstructured(
+            badProcessor,
+            TestCaster,
+            _.foldWith(TestCirceFolder),
+            event,
+            schemasToSkip,
+            Int.MaxValue,
+            false
+          )
+
+        result must beLeft
+      }
+      .reduce(_ and _)
 
   def e4 = {
     val data = json"""

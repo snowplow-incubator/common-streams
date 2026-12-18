@@ -12,7 +12,6 @@ import io.circe.config.syntax._
 import io.circe.generic.extras.semiauto.deriveConfiguredDecoder
 import io.circe.generic.extras.Configuration
 
-import java.net.URI
 import java.time.Instant
 import scala.concurrent.duration.FiniteDuration
 
@@ -53,9 +52,6 @@ case class KinesisSourceConfig(
   workerIdentifier: String,
   initialPosition: KinesisSourceConfig.InitialPosition,
   retrievalMode: KinesisSourceConfig.Retrieval,
-  customEndpoint: Option[URI],
-  dynamodbCustomEndpoint: Option[URI],
-  cloudwatchCustomEndpoint: Option[URI],
   leaseDuration: FiniteDuration,
   gracefulLeaseHandoffTimeout: FiniteDuration,
   leaseAssignmentInterval: FiniteDuration,

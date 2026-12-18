@@ -11,7 +11,7 @@ import cats.effect.{IO, Ref, Resource}
 import cats.effect.testing.specs2.CatsResource
 import fs2.Stream
 
-import scala.concurrent.duration.{DurationInt, FiniteDuration}
+import scala.concurrent.duration.{Duration, DurationInt, FiniteDuration}
 
 import org.specs2.mutable.SpecificationLike
 
@@ -34,7 +34,8 @@ class KinesisSourceSpec
     with BeforeAll {
   import KinesisSourceSpec._
 
-  override val Timeout: FiniteDuration = 3.minutes
+  override val Timeout: FiniteDuration   = 3.minutes
+  override val ResourceTimeout: Duration = 3.minutes
   override def beforeAll(): Unit = {
     DockerPull.pull(Localstack.image, Localstack.tag)
     super.beforeAll()
@@ -44,10 +45,10 @@ class KinesisSourceSpec
   override val resource: Resource[IO, (LocalStackContainer, KinesisAsyncClient, String => KinesisHttpSourceConfig, KinesisFactory[IO])] =
     for {
       region <- Resource.eval(IO.blocking((new DefaultAwsRegionProviderChain).getRegion))
-      localstack <- Localstack.resource(region, KINESIS_INITIALIZE_STREAMS, KinesisSourceSpec.getClass.getSimpleName)
+      localstack <- SharedLocalstack.resource
       kinesisClient <- Resource.eval(getKinesisClient(localstack.getEndpoint, region))
       kinesisFactory <- KinesisFactory.resource[IO]
-    } yield (localstack, kinesisClient, getKinesisSourceConfig(localstack.getEndpoint)(_), kinesisFactory)
+    } yield (localstack, kinesisClient, getKinesisSourceConfig(_), kinesisFactory)
 
   override def is = s2"""
   KinesisSourceSpec should
@@ -79,6 +80,4 @@ class KinesisSourceSpec
 
 object KinesisSourceSpec {
   val testStream1Name = "test-source-stream-1"
-  val KINESIS_INITIALIZE_STREAMS: String =
-    List(s"$testStream1Name:1").mkString(",")
 }

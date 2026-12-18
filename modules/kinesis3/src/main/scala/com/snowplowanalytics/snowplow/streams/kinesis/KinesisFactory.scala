@@ -12,7 +12,7 @@ import software.amazon.awssdk.http.async.SdkAsyncHttpClient
 import software.amazon.awssdk.http.nio.netty.NettyNioAsyncHttpClient
 
 import com.snowplowanalytics.snowplow.streams.{Factory, Sink, SourceAndAck}
-import com.snowplowanalytics.snowplow.streams.kinesis.sink.KinesisSink
+import com.snowplowanalytics.snowplow.streams.kinesis.sink.{KinesisSink, SqsSink}
 import com.snowplowanalytics.snowplow.streams.kinesis.source.KinesisSource
 import com.snowplowanalytics.snowplow.streams.http.source.HttpSource
 
@@ -24,6 +24,24 @@ class KinesisFactory[F[_]: Async] private (
 
   def sink(config: KinesisSinkConfig): Resource[F, Sink[F]] =
     KinesisSink.resource(config, client)
+
+  /**
+   * A sink that writes to an SQS queue
+   *
+   * Each message body is the standard base64 encoding of `Sinkable.bytes`, and each entry of
+   * `Sinkable.attributes` becomes a String message attribute. `Sinkable.partitionKey` is ignored. A
+   * message's size, counted towards `byteLimit`, is its base64 body plus every attribute's name,
+   * data type and value.
+   *
+   * The queue name is the address used for writes: it is sent as the `QueueUrl` of every request,
+   * so writes go to the queue of that name in the caller's account and region. Creating the sink
+   * makes no call to AWS, so it succeeds even if the queue does not exist yet.
+   *
+   * `isHealthy` is the only call that looks the queue up, with `GetQueueUrl` on the queue name. It
+   * raises any error that call returns, including when the queue does not exist yet.
+   */
+  def sqsSink(config: SqsSinkConfig): Resource[F, Sink[F]] =
+    SqsSink.resource(config, client)
 
   def source(config: KinesisHttpSourceConfig): Resource[F, SourceAndAck[F]] =
     config.http match {

@@ -10,7 +10,7 @@ package com.snowplowanalytics.snowplow.it
 import cats.effect.{IO, Resource}
 import cats.effect.testing.specs2.CatsResource
 
-import scala.concurrent.duration.{DurationInt, FiniteDuration}
+import scala.concurrent.duration.{Duration, DurationInt, FiniteDuration}
 
 import org.specs2.mutable.SpecificationLike
 
@@ -28,7 +28,8 @@ import org.specs2.specification.BeforeAll
 class KinesisSinkSpec extends CatsResource[IO, (Region, LocalStackContainer, Sink[IO])] with SpecificationLike with BeforeAll {
   import KinesisSinkSpec._
 
-  override val Timeout: FiniteDuration = 3.minutes
+  override val Timeout: FiniteDuration   = 3.minutes
+  override val ResourceTimeout: Duration = 3.minutes
   override def beforeAll(): Unit = {
     DockerPull.pull(Localstack.image, Localstack.tag)
     super.beforeAll()
@@ -38,9 +39,9 @@ class KinesisSinkSpec extends CatsResource[IO, (Region, LocalStackContainer, Sin
   override val resource: Resource[IO, (Region, LocalStackContainer, Sink[IO])] =
     for {
       region <- Resource.eval(IO.blocking((new DefaultAwsRegionProviderChain).getRegion))
-      localstack <- Localstack.resource(region, KINESIS_INITIALIZE_STREAMS, KinesisSinkSpec.getClass.getSimpleName)
+      localstack <- SharedLocalstack.resource
       testFactory <- KinesisFactory.resource[IO]
-      testSink <- testFactory.sink(getKinesisSinkConfig(localstack.getEndpoint)(testStream1Name))
+      testSink <- testFactory.sink(getKinesisSinkConfig(testStream1Name))
     } yield (region, localstack, testSink)
 
   override def is = s2"""
@@ -66,6 +67,4 @@ class KinesisSinkSpec extends CatsResource[IO, (Region, LocalStackContainer, Sin
 
 object KinesisSinkSpec {
   val testStream1Name = "test-sink-stream-1"
-  val KINESIS_INITIALIZE_STREAMS: String =
-    List(s"$testStream1Name:1").mkString(",")
 }

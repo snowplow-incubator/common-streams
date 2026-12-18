@@ -25,7 +25,6 @@ import software.amazon.kinesis.processor.SingleStreamTracker
 import software.amazon.kinesis.retrieval.fanout.FanOutConfig
 import software.amazon.kinesis.retrieval.polling.PollingConfig
 
-import java.net.URI
 import java.util.Date
 import java.util.concurrent.{CountDownLatch, LinkedBlockingQueue}
 import java.util.concurrent.atomic.AtomicReference
@@ -52,9 +51,9 @@ private[source] object KCLScheduler {
       case _: KinesisSourceConfig.Retrieval.Polling => Some(config.apiCallAttemptTimeout)
     }
     for {
-      kinesis <- mkKinesisClient[F](config.customEndpoint, kinesisTimeout, retryStrategy, client)
-      dynamo <- mkDynamoDbClient[F](config.dynamodbCustomEndpoint, config.apiCallAttemptTimeout, retryStrategy, client)
-      cloudWatch <- mkCloudWatchClient[F](config.cloudwatchCustomEndpoint, config.apiCallAttemptTimeout, retryStrategy, client)
+      kinesis <- mkKinesisClient[F](kinesisTimeout, retryStrategy, client)
+      dynamo <- mkDynamoDbClient[F](config.apiCallAttemptTimeout, retryStrategy, client)
+      cloudWatch <- mkCloudWatchClient[F](config.apiCallAttemptTimeout, retryStrategy, client)
       scheduler <- Resource.eval(mkScheduler(kinesis, dynamo, cloudWatch, config, queue))
       _ <- runInBackground(scheduler)
     } yield ()
@@ -145,7 +144,6 @@ private[source] object KCLScheduler {
     }
 
   private def mkKinesisClient[F[_]: Sync](
-    customEndpoint: Option[URI],
     apiCallAttemptTimeout: Option[FiniteDuration],
     retryStrategy: RetryStrategy,
     client: SdkAsyncHttpClient
@@ -162,13 +160,11 @@ private[source] object KCLScheduler {
             c.putAdvancedOption(SdkAdvancedClientOption.USER_AGENT_PREFIX, AWS_USER_AGENT)
             ()
           }
-        customEndpoint.foreach(uri => builder.endpointOverride(uri))
         builder.build()
       }
     }
 
   private def mkDynamoDbClient[F[_]: Sync](
-    customEndpoint: Option[URI],
     apiCallAttemptTimeout: FiniteDuration,
     retryStrategy: RetryStrategy,
     client: SdkAsyncHttpClient
@@ -185,13 +181,11 @@ private[source] object KCLScheduler {
             c.putAdvancedOption(SdkAdvancedClientOption.USER_AGENT_PREFIX, AWS_USER_AGENT)
             ()
           }
-        customEndpoint.foreach(uri => builder.endpointOverride(uri))
         builder.build
       }
     }
 
   private def mkCloudWatchClient[F[_]: Sync](
-    customEndpoint: Option[URI],
     apiCallAttemptTimeout: FiniteDuration,
     retryStrategy: RetryStrategy,
     client: SdkAsyncHttpClient
@@ -208,7 +202,6 @@ private[source] object KCLScheduler {
             c.putAdvancedOption(SdkAdvancedClientOption.USER_AGENT_PREFIX, AWS_USER_AGENT)
             ()
           }
-        customEndpoint.foreach(uri => builder.endpointOverride(uri))
         builder.build
       }
     }

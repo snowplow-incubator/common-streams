@@ -19,14 +19,15 @@ import com.snowplowanalytics.snowplow.loaders.transform.NonAtomicFields.{ColumnF
 import cats.data.NonEmptyVector
 import io.circe._
 import io.circe.literal._
-import org.specs2.Specification
+import org.scalacheck.{Gen, Prop}
+import org.specs2.{ScalaCheck, Specification}
 import org.specs2.matcher.MatchResult
 
 import java.time.Instant
 import java.util.UUID
 import scala.collection.immutable.SortedMap
 
-class TransformStructuredSpec extends Specification {
+class TransformStructuredSpec extends Specification with ScalaCheck {
 
   private val simpleOneFieldSchema =
     NonEmptyVector.of(
@@ -96,6 +97,9 @@ class TransformStructuredSpec extends Specification {
     Failures:
       Atomic currency field cannot be cast to a decimal due to rounding $atomicTooManyDecimalPoints
       Atomic currency field cannot be cast to a decimal due to high precision $atomicHighPrecision
+      Atomic currency field cannot be cast to a decimal when it is NaN or infinite $atomicNonFinite
+      Atomic currency field of any Double either loads with exactly that value or is a loader error $atomicAnyDouble
+      Atomic currency field of a whole-cent amount loads with exactly that value $atomicWholeCents
       Missing value for unstruct (missing required field) $unstructMissingValue
       Missing value for unstruct (null passed in required field) $unstructNullValue
       Missing value for context (missing required field) $contextMissingValue
@@ -460,6 +464,72 @@ class TransformStructuredSpec extends Specification {
     val expectedErrors = List.fill(8)(wrongType)
 
     assertLoaderError(inputEvent, batchInfo, expectedErrors)
+  }
+
+  def atomicNonFinite = {
+    val wrongType = FailureDetails.LoaderIgluError.WrongType(
+      SchemaKey("com.snowplowanalytics.snowplow", "atomic", "jsonschema", Full(1, 0, 0)),
+      value    = Json.Null,
+      expected = "Decimal(Digits18,2)"
+    )
+
+    List(Double.NaN, Double.PositiveInfinity, Double.NegativeInfinity)
+      .map { d =>
+        val inputEvent = createEvent()
+          .copy(
+            tr_total         = Some(d),
+            tr_tax           = Some(d),
+            tr_shipping      = Some(d),
+            ti_price         = Some(d),
+            tr_total_base    = Some(d),
+            tr_tax_base      = Some(d),
+            tr_shipping_base = Some(d),
+            ti_price_base    = Some(d)
+          )
+
+        assertLoaderError(inputEvent, Result(Vector.empty, List.empty), List.fill(8)(wrongType))
+      }
+      .reduce(_ and _)
+  }
+
+  def atomicAnyDouble = {
+    val genMoney = Gen.oneOf(
+      Gen.long.map(java.lang.Double.longBitsToDouble),
+      Gen.oneOf(
+        Double.NaN,
+        Double.PositiveInfinity,
+        Double.NegativeInfinity,
+        Double.MaxValue,
+        Double.MinPositiveValue,
+        0.0,
+        -0.0
+      )
+    )
+
+    Prop.forAll(genMoney) { d =>
+      val inputEvent = createEvent().copy(tr_total = Some(d))
+      val result = Transform.transformEvent(BadRowProcessor("loader", "0.0.0"), TestCaster, inputEvent, Result(Vector.empty, List.empty))
+
+      result must beLike {
+        case Right(values) =>
+          values.find(_.name == "tr_total").flatMap(_.value.asNumber).flatMap(_.toBigDecimal) must beSome(BigDecimal(d))
+        case Left(badRow) =>
+          badRow must beAnInstanceOf[BadRow.LoaderIgluError]
+      }
+    }
+  }
+
+  def atomicWholeCents = {
+    val genMoney = Gen.choose(-100000000000L, 100000000000L).map(_ / 100.0)
+
+    Prop.forAll(genMoney) { d =>
+      val inputEvent = createEvent().copy(tr_total = Some(d))
+      val result = Transform.transformEvent(BadRowProcessor("loader", "0.0.0"), TestCaster, inputEvent, Result(Vector.empty, List.empty))
+
+      result must beRight.like { case values =>
+        values.find(_.name == "tr_total").flatMap(_.value.asNumber).flatMap(_.toBigDecimal) must beSome(BigDecimal(d))
+      }
+    }
   }
 
   def unstructMissingValue = {

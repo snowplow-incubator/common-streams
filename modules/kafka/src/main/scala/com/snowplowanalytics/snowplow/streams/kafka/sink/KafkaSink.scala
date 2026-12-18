@@ -48,7 +48,9 @@ private[kafka] object KafkaSink {
       "key.serializer" -> classOf[StringSerializer].getName,
       "value.serializer" -> classOf[ByteArraySerializer].getName
     ) ++ config.producerConf
-    val make = Sync[F].delay {
+    // The constructor does network I/O: it resolves the bootstrap servers through DNS, and
+    // performs the SASL login, which under OAUTHBEARER fetches a token from the identity provider.
+    val make = Sync[F].blocking {
       new KafkaProducer[String, Array[Byte]]((producerSettings: Map[String, AnyRef]).asJava)
     }
     Resource.make(make)(p => Sync[F].blocking(p.close))

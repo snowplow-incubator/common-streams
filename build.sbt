@@ -14,11 +14,11 @@ ThisBuild / crossScalaVersions := List(BuildSettings.scala212, BuildSettings.sca
 
 // All except the integration modules.
 lazy val unitModules: List[Project] =
-  List(streams, kinesis, kinesis3, kafka, pubsub, nsq, runtimeCommon, loadersCommon)
+  List(streams, kinesis, kinesis3, kafka, pubsub, runtimeCommon, loadersCommon)
 
 lazy val root = project
   .in(file("."))
-  .aggregate((unitModules :+ IT :+ IT3).map(p => p: ProjectReference): _*)
+  .aggregate((unitModules :+ IT :+ IT3 :+ ITKafka).map(p => p: ProjectReference): _*)
 
 // The unit CI job runs this as a single sbt process, separate from the
 // integration tests, so the two run in parallel rather than serially.
@@ -103,6 +103,21 @@ lazy val IT3: Project = project
     libraryDependencies ++= Dependencies.kinesisItDependencies
   )
 
+lazy val ITKafka: Project = project
+  .settings(
+    name := "it-kafka"
+  )
+  .withId("it-kafka")
+  .in(file("modules/it-kafka"))
+  .settings(BuildSettings.buildSettings)
+  .settings(BuildSettings.publishSettings)
+  .dependsOn(kafka)
+  .settings(
+    publish / skip := true,
+    publishLocal / skip := true,
+    libraryDependencies ++= Dependencies.kafkaItDependencies
+  )
+
 lazy val kafka: Project = project
   .in(file("modules/kafka"))
   .enablePlugins(SiteScaladocPlugin, PreprocessPlugin, SitePreviewPlugin)
@@ -127,19 +142,6 @@ lazy val pubsub: Project = project
     Preprocess / preprocessVars := Map("VERSION" -> version.value)
   )
   .settings(libraryDependencies ++= Dependencies.pubsubDependencies)
-  .dependsOn(streams)
-
-lazy val nsq: Project = project
-  .in(file("modules/nsq"))
-  .enablePlugins(SiteScaladocPlugin, PreprocessPlugin, SitePreviewPlugin)
-  .settings(BuildSettings.buildSettings)
-  .settings(BuildSettings.publishSettings)
-  .settings(BuildSettings.docsSettings)
-  .settings(
-    previewFixedPort := Some(9998),
-    Preprocess / preprocessVars := Map("VERSION" -> version.value)
-  )
-  .settings(libraryDependencies ++= Dependencies.nsqDependencies)
   .dependsOn(streams)
 
 lazy val runtimeCommon: Project = project
@@ -183,7 +185,6 @@ val Kinesis       = config("kinesis")
 val Kinesis3      = config("kinesis3")
 val Kafka         = config("kafka")
 val PubSub        = config("pubsub")
-val Nsq           = config("nsq")
 val RuntimeCommon = config("runtime-common")
 val LoadersCommon = config("loaders-common")
 
@@ -193,7 +194,6 @@ lazy val scaladocSiteProjects: List[(Project, sbt.Configuration)] = List(
   (kinesis3, Kinesis3),
   (kafka, Kafka),
   (pubsub, PubSub),
-  (nsq, Nsq),
   (runtimeCommon, RuntimeCommon),
   (loadersCommon, LoadersCommon)
 )

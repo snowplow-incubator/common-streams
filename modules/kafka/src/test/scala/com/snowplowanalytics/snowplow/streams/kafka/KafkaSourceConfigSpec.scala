@@ -56,10 +56,11 @@ class KafkaSourceConfigSpec extends Specification {
         "auto.offset.reset" -> "latest",
         "security.protocol" -> "SASL_SSL",
         "sasl.mechanism" -> "OAUTHBEARER",
-        "sasl.jaas.config" -> "org.apache.kafka.common.security.oauthbearer.OAuthBearerLoginModule required;"
+        "sasl.jaas.config" -> "org.apache.kafka.common.security.oauthbearer.OAuthBearerLoginModule required;",
+        "metadata.cluster.check.enable" -> "false"
       ),
       debounceCommitOffsets = 10.seconds,
-      commitTimeout         = 15.seconds
+      commitTimeout         = 60.seconds
     )
 
     result.as[Wrapper] must beRight.like { case w: Wrapper =>
@@ -113,10 +114,11 @@ class KafkaSourceConfigSpec extends Specification {
         "allow.auto.create.topics" -> "false",
         "auto.offset.reset" -> "latest",
         "security.protocol" -> "SASL_SSL",
-        "sasl.jaas.config" -> "org.apache.kafka.common.security.oauthbearer.OAuthBearerLoginModule required;"
+        "sasl.jaas.config" -> "org.apache.kafka.common.security.oauthbearer.OAuthBearerLoginModule required;",
+        "metadata.cluster.check.enable" -> "false"
       ),
       debounceCommitOffsets = 10.seconds,
-      commitTimeout         = 15.seconds
+      commitTimeout         = 60.seconds
     )
 
     result.as[Wrapper] must beRight.like { case w: Wrapper =>

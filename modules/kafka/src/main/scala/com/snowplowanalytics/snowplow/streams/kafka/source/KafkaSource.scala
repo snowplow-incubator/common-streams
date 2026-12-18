@@ -7,28 +7,86 @@
  */
 package com.snowplowanalytics.snowplow.streams.kafka.source
 
-import cats.Applicative
 import cats.effect.{Async, Resource, Sync}
 import cats.implicits._
+import cats.effect.implicits._
 import cats.kernel.Semigroup
-import fs2.Stream
+import fs2.{Chunk, Pull, Stream}
 import org.typelevel.log4cats.{Logger, SelfAwareStructuredLogger}
 import org.typelevel.log4cats.slf4j.Slf4jLogger
 
 import java.nio.ByteBuffer
 import scala.concurrent.duration.{DurationLong, FiniteDuration}
+import scala.jdk.CollectionConverters._
 
 // kafka
-import fs2.kafka._
+import org.apache.kafka.clients.consumer.{CommitFailedException, ConsumerRecord, ConsumerRecords, KafkaConsumer, OffsetAndMetadata}
 import org.apache.kafka.common.TopicPartition
-import org.apache.kafka.clients.consumer.OffsetAndMetadata
-import org.apache.kafka.common.errors.RebalanceInProgressException
+import org.apache.kafka.common.serialization.ByteArrayDeserializer
 
 // snowplow
 import com.snowplowanalytics.snowplow.streams.SourceAndAck
 import com.snowplowanalytics.snowplow.streams.internal.{Checkpointer, LowLevelEvents, LowLevelSource}
 import com.snowplowanalytics.snowplow.streams.kafka.KafkaSourceConfig
 
+/**
+ * A source built directly on `KafkaConsumer`, which commits offsets before it hands partitions over
+ * to another consumer in the group.
+ *
+ * '''Polling'''
+ *
+ * One thread owns the `KafkaConsumer` and calls `poll` in a loop. It pauses the assigned partitions
+ * while the stream has two actions, such as polled batches, still to take from the consumer thread,
+ * and resumes them when it catches up, so `poll` keeps running however slowly events are processed,
+ * and `max.poll.interval.ms` is not exceeded outside a rebalance.
+ *
+ * '''Commits'''
+ *
+ * The checkpointer hands each commit to the consumer thread, which runs it with
+ * `commitSync(offsets, commitTimeout)`. Offsets of partitions the consumer no longer owns are
+ * dropped, because the new owner may already have committed past them. A commit that does not
+ * complete within `commitTimeout` raises its error, and the app crashes; `commitSync` retries
+ * retriable errors within that budget, so `commitTimeout` should be well above
+ * `request.timeout.ms`. `commitSync` also blocks the poll loop while it runs, so `commitTimeout`
+ * must stay well below `max.poll.interval.ms`, or a slow commit gets the consumer evicted from the
+ * group.
+ *
+ * Under the classic protocol, a commit the client refuses because the consumer is re-joining the
+ * group is retried with the next commit, or at shutdown. `ConsumerLoop.commitOwned` says when such
+ * offsets are given up, and what happens under `group.protocol=consumer`.
+ *
+ * '''Rebalancing'''
+ *
+ * When partitions are revoked, `onPartitionsRevoked` blocks the consumer thread and the current
+ * inner stream ends, which ends the window early. Once the window's events are processed, the
+ * checkpointer commits their offsets, which releases the callback, and only then does the rebalance
+ * carry on and hand the partitions to their new owner. So events processed before a rebalance are
+ * not processed again by the new owner.
+ *
+ * This holds for every rebalance protocol: eager, the default, which revokes every partition on
+ * every rebalance; cooperative (`partition.assignment.strategy=CooperativeStickyAssignor`); and
+ * `group.protocol=consumer`. Under the last two a rebalance revokes only the partitions that move,
+ * but the window still ends, and its events from the partitions this consumer keeps are committed
+ * with it. A rebalance that only adds partitions revokes none, so the window stays open and the
+ * added partitions are read into it.
+ *
+ * The trade-off: if the window takes longer than `max.poll.interval.ms` to finish, the client
+ * leaves the group, and the commit fails. That failure is logged as a warning and the app carries
+ * on, so the new owner may reprocess those events.
+ *
+ * When the consumer finds it has left the group, its partitions are lost rather than revoked: the
+ * window stays open, and their offsets are dropped unless the partitions are assigned back to this
+ * consumer, so their new owner may reprocess those events.
+ *
+ * '''Shutdown'''
+ *
+ * The commits of every processed event are attempted before the consumer closes. If a commit was
+ * refused because the consumer is re-joining the group, the final commit waits for the rebalance to
+ * finish, with no overall deadline (see `ConsumerLoop.runFinalCommit`), and only then does the
+ * consumer close. The commits are not made, and those events may be reprocessed, if the consumer
+ * loop has died, so no commit can run any more, or if a retry during that wait fails with an error
+ * other than a refusal.
+ */
 private[kafka] object KafkaSource {
 
   private implicit def logger[F[_]: Sync]: SelfAwareStructuredLogger[F] = Slf4jLogger.getLogger[F]
@@ -37,20 +95,24 @@ private[kafka] object KafkaSource {
     config: KafkaSourceConfig,
     authHandlerClass: String
   ): Resource[F, SourceAndAck[F]] =
-    for {
-      kafkaConsumer <- KafkaConsumer.resource(consumerSettings[F](config, authHandlerClass))
-      result <- Resource.eval(LowLevelSource.toSourceAndAck(lowLevel(config, kafkaConsumer)))
-    } yield result
+    Resource.eval {
+      for {
+        loop <- Sync[F].delay(new ConsumerLoop(config.topicName, toJava(config.commitTimeout)))
+        result <- LowLevelSource.toSourceAndAck(lowLevel(config, loop, consumerProperties(config, authHandlerClass)))
+      } yield result
+    }
 
   private def lowLevel[F[_]: Async](
     config: KafkaSourceConfig,
-    kafkaConsumer: KafkaConsumer[F, Array[Byte], ByteBuffer]
+    loop: ConsumerLoop,
+    properties: Map[String, AnyRef]
   ): LowLevelSource[F, KafkaCheckpoints] =
     new LowLevelSource[F, KafkaCheckpoints] {
-      def checkpointer: Checkpointer[F, KafkaCheckpoints] = kafkaCheckpointer(kafkaConsumer)
+      def checkpointer: Checkpointer[F, KafkaCheckpoints] = kafkaCheckpointer(loop)
 
       def stream: Stream[F, Stream[F, Option[LowLevelEvents[KafkaCheckpoints]]]] =
-        kafkaStream(config, kafkaConsumer)
+        Stream.resource(runConsumer(loop, properties)) >>
+          Stream.emit(pullActions(loop).stream).repeat
 
       def debounceCheckpoints: FiniteDuration = config.debounceCommitOffsets
 
@@ -58,76 +120,121 @@ private[kafka] object KafkaSource {
       override def releaseUnemitted: F[Unit] = Sync[F].unit
     }
 
-  type KafkaCheckpoints = Map[TopicPartition, OffsetAndMetadata]
+  /**
+   * @param releasesRevocation
+   *   Set on the last batch of an inner stream ended by a revocation. Committing it releases the
+   *   blocked `onPartitionsRevoked`.
+   */
+  final case class KafkaCheckpoints(offsets: Map[TopicPartition, OffsetAndMetadata], releasesRevocation: Boolean)
 
-  private implicit def offsetAndMetadataSemigroup: Semigroup[OffsetAndMetadata] = new Semigroup[OffsetAndMetadata] {
+  private[source] implicit def offsetAndMetadataSemigroup: Semigroup[OffsetAndMetadata] = new Semigroup[OffsetAndMetadata] {
     def combine(x: OffsetAndMetadata, y: OffsetAndMetadata): OffsetAndMetadata =
       if (x.offset > y.offset) x else y
   }
 
-  private def kafkaCheckpointer[F[_]: Async](kafkaConsumer: KafkaConsumer[F, Array[Byte], ByteBuffer]): Checkpointer[F, KafkaCheckpoints] =
+  private def kafkaCheckpointer[F[_]: Async](loop: ConsumerLoop): Checkpointer[F, KafkaCheckpoints] =
     new Checkpointer[F, KafkaCheckpoints] {
       def combine(x: KafkaCheckpoints, y: KafkaCheckpoints): KafkaCheckpoints =
-        x |+| y
+        KafkaCheckpoints(x.offsets |+| y.offsets, x.releasesRevocation || y.releasesRevocation)
 
-      val empty: KafkaCheckpoints = Map.empty
+      val empty: KafkaCheckpoints = KafkaCheckpoints(Map.empty, false)
+
       def ack(c: KafkaCheckpoints): F[Unit] =
-        kafkaConsumer.commitSync(c).recoverWith { case _: RebalanceInProgressException =>
-          Logger[F].warn("Failed to commit offsets during rebalance, offsets will be lost and events may be reprocessed")
-        }
-      def nack(c: KafkaCheckpoints): F[Unit] = Applicative[F].unit
+        if (c.offsets.isEmpty && !c.releasesRevocation)
+          Sync[F].unit
+        else
+          Async[F]
+            .fromCompletableFuture(Sync[F].delay(loop.commit(c.offsets, c.releasesRevocation)))
+            .void
+            .recoverWith { case e: CommitFailedException =>
+              Logger[F].warn(e)(
+                "Failed to commit offsets because the consumer has left the group. Their events may be reprocessed"
+              )
+            }
+
+      def nack(c: KafkaCheckpoints): F[Unit] = Sync[F].unit
     }
 
-  private def kafkaStream[F[_]: Async](
-    config: KafkaSourceConfig,
-    kafkaConsumer: KafkaConsumer[F, Array[Byte], ByteBuffer]
-  ): Stream[F, Stream[F, Option[LowLevelEvents[KafkaCheckpoints]]]] =
-    Stream.eval(kafkaConsumer.subscribeTo(config.topicName)) >>
-      kafkaConsumer.partitionsMapStream
-        .evalMapFilter(logWhenNoPartitions[F])
-        .map(joinPartitions[F](_))
+  /**
+   * The consumer is acquired here, in the stream's scope, so that it closes as soon as the stream
+   * ends and hands its partitions over then, not after the app's other finalizers.
+   *
+   * `LowLevelSource` finalizes this only after the stream's last commit has completed. The
+   * finalizers then run in reverse order: the final commit, then `stop()` and the wait for the loop
+   * to return, then `close`.
+   */
+  private def runConsumer[F[_]: Async](loop: ConsumerLoop, properties: Map[String, AnyRef]): Resource[F, Unit] =
+    for {
+      consumer <- Resource.make(Sync[F].blocking(new KafkaConsumer[Array[Byte], Array[Byte]](properties.asJava))) { c =>
+                    Sync[F].blocking(c.close()).handleErrorWith(Logger[F].warn(_)("Error closing the Kafka consumer"))
+                  }
+      // Stopped with `stop()`, not by cancelling or interrupting the fiber. Cancelling does not
+      // unblock `blocking(loop.run(consumer))`, so `.background` would never return. An interrupt
+      // would land inside kafka-clients: in `poll` it becomes an `InterruptException` that re-sets
+      // the interrupt flag, and in the `onPartitionsRevoked` wait kafka-clients logs it at ERROR as a
+      // failed revocation. `stop()` lets the loop exit between polls, at the cost of up to one
+      // `PollTimeout`.
+      _ <- Resource.make(Sync[F].blocking(loop.run(consumer)).start)(fiber => Sync[F].delay(loop.stop()) >> fiber.join.void)
+      _ <- Resource.onFinalize(finalCommit(loop))
+    } yield ()
 
-  private type PartitionedStreams[F[_]] = Map[TopicPartition, Stream[F, CommittableConsumerRecord[F, Array[Byte], ByteBuffer]]]
+  /**
+   * Commits the offsets still refused from an earlier commit, and may wait for a rebalance to
+   * finish first, see `ConsumerLoop.runFinalCommit`
+   */
+  private def finalCommit[F[_]: Async](loop: ConsumerLoop): F[Unit] =
+    Async[F]
+      .fromCompletableFuture(Sync[F].delay(loop.finalCommit()))
+      .void
+      .handleErrorWith {
+        case e: ConsumerLoop.FinishedException =>
+          // No commit can run any more. If the loop failed, `run` has logged its error, which is
+          // this exception's cause
+          Logger[F].debug(e)("No final commit, because the Kafka consumer loop has finished")
+        case e =>
+          Logger[F].warn(e)("Failed to commit offsets at shutdown. Their events may be reprocessed")
+      }
 
-  private def joinPartitions[F[_]: Async](
-    partitioned: PartitionedStreams[F]
-  ): Stream[F, Option[LowLevelEvents[KafkaCheckpoints]]] = {
-    val streams = partitioned.toList.map { case (topicPartition, stream) =>
-      stream.chunks
-        .flatMap { chunk =>
-          chunk.last match {
-            case Some(last) =>
-              val events = chunk.map {
-                _.record.value
-              }
-              val ack = Map(topicPartition -> last.offset.offsetAndMetadata)
-              val timestamps = chunk.iterator.flatMap { ccr =>
-                val ts = ccr.record.timestamp
-                ts.logAppendTime.orElse(ts.createTime).orElse(ts.unknownTime)
-              }
-              val earliestTimestamp = if (timestamps.isEmpty) None else Some(timestamps.min.millis)
-              Stream.emit(Some(LowLevelEvents(events, ack, earliestTimestamp)))
-            case None =>
-              Stream.empty
-          }
-        }
+  private def pullActions[F[_]: Sync](loop: ConsumerLoop): Pull[F, Option[LowLevelEvents[KafkaCheckpoints]], Unit] =
+    Pull.eval(Sync[F].interruptible(loop.takeActions())).flatMap { actions =>
+      val toEmit = actions.traverse_ {
+        case KafkaAction.Records(records) =>
+          Pull.output1(Some(toLowLevelEvents(records)))
+        case KafkaAction.Idle =>
+          Pull.output1(None)
+        case KafkaAction.Assigned(partitions) if partitions.isEmpty =>
+          Pull.eval(Logger[F].info("No partitions are currently assigned to this processor"))
+        case KafkaAction.Assigned(partitions) =>
+          Pull.eval(Logger[F].info(s"Processing partitions: ${formatForLog(partitions)}"))
+        case KafkaAction.Lost(partitions) =>
+          Pull.eval(
+            Logger[F]
+              .warn(s"Lost partitions, which may already have a new owner: ${formatForLog(partitions)}")
+              .whenA(partitions.nonEmpty)
+          )
+        case KafkaAction.Revoked(partitions) =>
+          Pull.eval(Logger[F].info(s"Ending this window of events early, for revoked partitions: ${formatForLog(partitions)}")) >>
+            Pull.output1(Some(LowLevelEvents(Chunk.empty, KafkaCheckpoints(Map.empty, releasesRevocation = true), None)))
+        case KafkaAction.Failed(t) =>
+          Pull.raiseError[F](t)
+      }
+      if (actions.exists(_.isInstanceOf[KafkaAction.Revoked])) toEmit
+      else toEmit >> pullActions(loop)
     }
 
-    val formatted = formatForLog(partitioned.keys)
-
-    Stream.eval(Logger[F].info(s"Processsing partitions: $formatted")).drain ++
-      streams.parJoinUnbounded
-        .mergeHaltL(Stream.awakeDelay(10.seconds).map(_ => None).repeat) // keepalives
-        .onFinalize {
-          Logger[F].info(s"Stopping processing of partitions: $formatted")
-        }
+  /**
+   * One batch for the whole poll, whose size `max.poll.records` caps. `records` is never empty:
+   * [[ConsumerLoop.run]] enqueues only non-empty polls.
+   */
+  private def toLowLevelEvents(records: ConsumerRecords[Array[Byte], Array[Byte]]): LowLevelEvents[KafkaCheckpoints] = {
+    val byPartition = records.partitions.asScala.toList.map(tp => tp -> records.records(tp))
+    val events      = Chunk.from(byPartition.flatMap(_._2.asScala.map(r => ByteBuffer.wrap(r.value))))
+    val offsets = byPartition.map { case (tp, forPartition) =>
+      tp -> new OffsetAndMetadata(forPartition.get(forPartition.size - 1).offset + 1)
+    }.toMap
+    val earliest = records.asScala.map(_.timestamp).filter(_ != ConsumerRecord.NO_TIMESTAMP).reduceOption(_ min _)
+    LowLevelEvents(events, KafkaCheckpoints(offsets, releasesRevocation = false), earliest.map(_.millis))
   }
-
-  private def logWhenNoPartitions[F[_]: Sync](partitioned: PartitionedStreams[F]): F[Option[PartitionedStreams[F]]] =
-    if (partitioned.isEmpty)
-      Logger[F].info("No partitions are currently assigned to this processor").as(None)
-    else
-      Sync[F].pure(Some(partitioned))
 
   def formatForLog(tps: Iterable[TopicPartition]): String =
     tps
@@ -138,18 +245,19 @@ private[kafka] object KafkaSource {
       .sorted
       .mkString(",")
 
-  private implicit def byteBufferDeserializer[F[_]: Sync]: Resource[F, ValueDeserializer[F, ByteBuffer]] =
-    Resource.pure(Deserializer.lift(arr => Sync[F].pure(ByteBuffer.wrap(arr))))
+  private def toJava(d: FiniteDuration): java.time.Duration =
+    java.time.Duration.ofNanos(d.toNanos)
 
-  private def consumerSettings[F[_]: Async](
-    config: KafkaSourceConfig,
-    authHandlerClass: String
-  ): ConsumerSettings[F, Array[Byte], ByteBuffer] =
-    ConsumerSettings[F, Array[Byte], ByteBuffer]
-      .withProperty("sasl.login.callback.handler.class", authHandlerClass)
-      .withBootstrapServers(config.bootstrapServers)
-      .withProperties(config.consumerConf)
-      .withEnableAutoCommit(false)
-      .withCommitTimeout(config.commitTimeout)
-      .withRebalanceRevokeMode(RebalanceRevokeMode.Graceful)
+  // Without an `auto.offset.reset` in `consumerConf`, a group with no committed offset fails to
+  // start, rather than Kafka's default of skipping to the latest offset.
+  private def consumerProperties(config: KafkaSourceConfig, authHandlerClass: String): Map[String, AnyRef] =
+    Map(
+      "auto.offset.reset" -> "none",
+      "sasl.login.callback.handler.class" -> authHandlerClass,
+      "bootstrap.servers" -> config.bootstrapServers
+    ) ++ config.consumerConf ++ Map(
+      "enable.auto.commit" -> "false",
+      "key.deserializer" -> classOf[ByteArrayDeserializer].getName,
+      "value.deserializer" -> classOf[ByteArrayDeserializer].getName
+    )
 }

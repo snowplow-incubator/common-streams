@@ -84,7 +84,6 @@ private[kinesis] object KinesisSink {
             c.putAdvancedOption(SdkAdvancedClientOption.USER_AGENT_PREFIX, AWS_USER_AGENT)
             ()
           }
-        config.customEndpoint.foreach(uri => builder.endpointOverride(uri))
         builder.build()
       }
     }

@@ -72,12 +72,13 @@ private[streams] trait LowLevelSource[F[_], C] {
    * silently.
    *
    * Kinesis satisfies the stronger contract via KCL's `callProcessRecordsEvenForEmptyRecordList`,
-   * and PubSub via emitting `None` whenever a pull is established or returns no messages, in both
-   * its streaming and unary modes.
+   * PubSub via emitting `None` whenever a pull is established or returns no messages, in both its
+   * streaming and unary modes, and Kafka via emitting `None` when the client's `fetch-total` metric
+   * shows that a broker has answered a fetch.
    *
-   * Kafka, NSQ and Http do not: each merges a 10-second keepalive that emits `None` on a timer,
-   * because none of their underlying clients exposes an equivalent signal. So neither the health
-   * check nor the alert on missing metrics detects a stalled source for those three.
+   * Http does not: it merges a 10-second keepalive that emits `None` on a timer, because its
+   * underlying client exposes no equivalent signal. So neither the health check nor the alert on
+   * missing metrics detects a stalled Http source.
    *
    * '''When the source's streams are finalized'''
    *

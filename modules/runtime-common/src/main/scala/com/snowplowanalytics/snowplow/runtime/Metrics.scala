@@ -124,9 +124,9 @@ object Metrics {
      * flat only for the stalled source, because healthy-idle keeps advancing that counter. The
      * counter is prometheus-only deliberately; adding a statsd series would change statsd's output.
      *
-     * Both signals have the same exception: for Kafka, NSQ and Http a stalled source goes on
-     * recording zeros, so statsd never falls silent and that counter never goes flat. Do not build
-     * a stalled-source alert on either expression for those three; `LowLevelSource.stream` in
+     * Both signals have the same exception: for Kafka and Http a stalled source goes on recording
+     * zeros, so statsd never falls silent and that counter never goes flat. Do not build a
+     * stalled-source alert on either expression for those two; `LowLevelSource.stream` in
      * streams-core has the mechanism.
      *
      * The stuck-output guarantee has its own second exception, for a stream which does not record a

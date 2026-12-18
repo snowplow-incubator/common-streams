@@ -492,15 +492,18 @@ object Transform {
   private val monetaryPrecision: Int = Type.DecimalPrecision.toInt(AtomicFields.monetaryDecimal.precision)
 
   private def forMoney[A](caster: Caster[A], d: Double): ValidatedNel[CastError, A] = {
-    val bigDec = BigDecimal(d)
-    Either.catchOnly[java.lang.ArithmeticException] {
-      bigDec.setScale(AtomicFields.monetaryDecimal.scale, BigDecimal.RoundingMode.UNNECESSARY)
-    } match {
-      case Right(scaled) if scaled.precision <= monetaryPrecision =>
-        caster.decimalValue(scaled.underlying.unscaledValue, AtomicFields.monetaryDecimal).valid
-      case _ =>
-        CastError.WrongType(Json.fromDoubleOrNull(d), AtomicFields.monetaryDecimal).invalidNel
-    }
+    def wrongType = CastError.WrongType(Json.fromDoubleOrNull(d), AtomicFields.monetaryDecimal).invalidNel
+    if (d.isNaN || d.isInfinite)
+      wrongType
+    else
+      Either.catchOnly[java.lang.ArithmeticException] {
+        BigDecimal(d).setScale(AtomicFields.monetaryDecimal.scale, BigDecimal.RoundingMode.UNNECESSARY)
+      } match {
+        case Right(scaled) if scaled.precision <= monetaryPrecision =>
+          caster.decimalValue(scaled.underlying.unscaledValue, AtomicFields.monetaryDecimal).valid
+        case _ =>
+          wrongType
+      }
   }
 
 }

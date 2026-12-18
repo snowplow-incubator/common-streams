@@ -11,14 +11,11 @@ import cats.Id
 import io.circe._
 import io.circe.generic.semiauto._
 
-import java.net.URI
-
 case class KinesisSinkConfigM[M[_]](
   streamName: M[String],
   throttledBackoffPolicy: BackoffPolicy,
   recordLimit: Int,
   byteLimit: Int,
-  customEndpoint: Option[URI],
   maxRetries: Int
 )
 
@@ -28,8 +25,8 @@ object KinesisSinkConfigM {
 
   implicit def optionalDecoder: Decoder[Option[KinesisSinkConfig]] =
     deriveDecoder[KinesisSinkConfigM[Option]].map {
-      case KinesisSinkConfigM(Some(s), a, b, c, d, e) =>
-        Some(KinesisSinkConfigM[Id](s, a, b, c, d, e))
+      case KinesisSinkConfigM(Some(s), a, b, c, d) =>
+        Some(KinesisSinkConfigM[Id](s, a, b, c, d))
       case _ =>
         None
     }

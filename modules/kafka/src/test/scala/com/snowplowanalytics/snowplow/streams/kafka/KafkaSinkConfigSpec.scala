@@ -49,7 +49,9 @@ class KafkaSinkConfigSpec extends Specification {
         "client.id" -> "my-client-id",
         "security.protocol" -> "SASL_SSL",
         "sasl.mechanism" -> "OAUTHBEARER",
-        "sasl.jaas.config" -> "org.apache.kafka.common.security.oauthbearer.OAuthBearerLoginModule required;"
+        "sasl.jaas.config" -> "org.apache.kafka.common.security.oauthbearer.OAuthBearerLoginModule required;",
+        "metadata.cluster.check.enable" -> "false",
+        "linger.ms" -> "0"
       )
     )
 
@@ -101,7 +103,9 @@ class KafkaSinkConfigSpec extends Specification {
       bootstrapServers = "my-bootstrap-server:9092",
       producerConf = Map(
         "client.id" -> "my-client-id",
-        "security.protocol" -> "SASL_SSL"
+        "security.protocol" -> "SASL_SSL",
+        "metadata.cluster.check.enable" -> "false",
+        "linger.ms" -> "0"
       )
     )
 

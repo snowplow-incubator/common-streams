@@ -1,3 +1,16 @@
+Version 0.30.0 (2026-12-08)
+--------------------------
+Add the SQS sink to the kinesis3 module (#111)
+Pin GitHub Actions to commit SHAs (#110)
+Add SQS sink to KinesisFactory (#107)
+Replace Kinesis customEndpoint settings with the AWS SDK's endpoint resolution (#104)
+Remove the NSQ module from common-streams (#101)
+Return a CastError for NaN or infinite money fields (#98)
+Kafka source: report health only when a broker answers a fetch (#97)
+Rewrite Kafka source on kafka-clients 4 without fs2-kafka (#95)
+Kafka sink: construct the KafkaProducer on a blocking thread (#96)
+Use live Maven Central release badge in README (#91)
+
 Version 0.29.0 (2026-11-17)
 --------------------------
 Coldswap: replace closed with a lease that can invalidate its resource (#83)
